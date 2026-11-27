@@ -132,6 +132,70 @@ CREATE TABLE IF NOT EXISTS trial_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_trial_events_rule ON trial_events (rule_id, id);
+
+-- Three-site probe drill.  The drill is a fully separate domain: its readings
+-- never touch ``samples``/``runtime_state``/``alert_events`` so the live
+-- alerting pipeline keeps running unaffected.  Everything is persisted, so a
+-- service restart simply resumes the in-progress drill.
+CREATE TABLE IF NOT EXISTS drills (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    threshold_ms    REAL    NOT NULL,
+    consecutive     INTEGER NOT NULL,
+    status          TEXT    NOT NULL CHECK (status IN ('running', 'ended')),
+    clock_s         INTEGER NOT NULL DEFAULT 0,
+    consec_breaches INTEGER NOT NULL DEFAULT 0,
+    in_alert        INTEGER NOT NULL DEFAULT 0,
+    created_at      REAL    NOT NULL,
+    ended_at        REAL
+);
+
+CREATE TABLE IF NOT EXISTS drill_rounds (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    drill_id      INTEGER NOT NULL REFERENCES drills(id),
+    round_no      INTEGER NOT NULL,
+    opened_at_s   INTEGER NOT NULL,
+    status        TEXT    NOT NULL
+                  CHECK (status IN ('open', 'decided', 'applied')),
+    verdict       TEXT
+                  CHECK (verdict IS NULL OR verdict IN ('breach', 'ok', 'insufficient')),
+    decided_at_s  INTEGER,
+    applied_at_s  INTEGER,
+    UNIQUE (drill_id, round_no)
+);
+
+CREATE TABLE IF NOT EXISTS drill_readings (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    round_id    INTEGER NOT NULL REFERENCES drill_rounds(id),
+    drill_id    INTEGER NOT NULL REFERENCES drills(id),
+    round_no    INTEGER NOT NULL,
+    site        TEXT    NOT NULL
+                CHECK (site IN ('beijing', 'shanghai', 'guangzhou')),
+    duration_ms REAL    NOT NULL,
+    at_clock_s  INTEGER NOT NULL,
+    breached    INTEGER NOT NULL,
+    created_at  REAL    NOT NULL,
+    -- Only the first reading per site per round is ever stored; this also
+    -- guards the first-writer-wins rule against concurrent requests.
+    UNIQUE (round_id, site)
+);
+
+CREATE TABLE IF NOT EXISTS drill_events (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    drill_id     INTEGER NOT NULL REFERENCES drills(id),
+    round_no     INTEGER NOT NULL,
+    kind         TEXT    NOT NULL CHECK (kind IN ('alert', 'recovery')),
+    at_clock_s   INTEGER NOT NULL,
+    threshold_ms REAL    NOT NULL,
+    consecutive  INTEGER NOT NULL,
+    created_at   REAL    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_drill_rounds_status
+    ON drill_rounds (drill_id, status, round_no);
+CREATE INDEX IF NOT EXISTS idx_drill_readings_round
+    ON drill_readings (round_id);
+CREATE INDEX IF NOT EXISTS idx_drill_events_drill
+    ON drill_events (drill_id, id);
 """
 
 
@@ -1144,6 +1208,10 @@ def reset_demo(
             "runtime_state",
             "samples",
             "rules",
+            "drill_events",
+            "drill_readings",
+            "drill_rounds",
+            "drills",
         ):
             conn.execute(f"DELETE FROM {table}")
         conn.execute("DELETE FROM sqlite_sequence")

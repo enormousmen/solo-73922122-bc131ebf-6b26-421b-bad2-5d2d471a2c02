@@ -125,6 +125,48 @@
     </div>
   </section>
 
+  <!-- 3b. Three-site drill -->
+  <section class="card span-2" id="drill-card">
+    <div class="card-head">
+      <h2>三地探测演练（独立时钟，正式告警照常运行）</h2>
+      <span class="tag" id="drill-badge" hidden>演练中</span>
+    </div>
+
+    <div id="drill-empty" class="empty muted">
+      尚未开始演练。开场将快照当前生效规则的阈值与连续超限次数并整场沿用；演练读数与正式上报完全隔离，不会影响上方的正式告警。
+    </div>
+
+    <div id="drill-body" hidden>
+      <div class="status-row compact">
+        <div class="stat"><span class="label">演练阈值</span><strong id="dk-threshold">—</strong></div>
+        <div class="stat"><span class="label">演练连续次数</span><strong id="dk-consecutive">—</strong></div>
+        <div class="stat"><span class="label">演练时钟</span><strong id="dk-clock">—</strong></div>
+        <div class="stat"><span class="label">连续超限计数</span><strong id="dk-streak">—</strong></div>
+        <div class="stat"><span class="label">演练告警状态</span><strong id="dk-alert" class="pill">—</strong></div>
+      </div>
+      <div class="inline-form">
+        <button type="button" class="primary" id="dk-open-round">开一轮</button>
+        <label class="field">
+          <span>推进时钟（秒）</span>
+          <input id="dk-step" type="number" min="1" max="3600" step="1" value="10" />
+        </label>
+        <button type="button" class="ghost" id="dk-advance">推进演练时钟</button>
+        <button type="button" class="danger" id="dk-end">结束演练</button>
+        <span class="muted" id="dk-pending-hint"></span>
+      </div>
+      <p class="hint">
+        每轮窗口 <b>10 秒</b>；每个地点只接受开轮后 10 秒内的<b>首条</b>读数。两地一致即定案；满 10 秒仍无多数记“证据不足”。
+        待判/待生效轮次合计最多 <b>2</b> 轮；轮次按轮号依次生效，后轮先定案也会等待前轮。
+      </p>
+      <div id="dk-rounds" class="dk-rounds"></div>
+      <h3>演练告警 / 恢复（按轮号依次推进，每轮至多一条）</h3>
+      <div class="table-wrap small"><table id="dk-events">
+        <thead><tr><th>轮号</th><th>类型</th><th>演练时钟</th><th>阈值 ms</th><th>连续计数</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+    </div>
+  </section>
+
   <!-- 4. Events -->
   <section class="card span-2">
     <div class="card-head">

@@ -10,7 +10,7 @@ from typing import Any
 
 from flask import Flask, g, jsonify, render_template, request
 
-from . import db
+from . import db, drill
 
 MAX_BODY_SAMPLES = 1000
 
@@ -95,6 +95,18 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     @app.errorhandler(db.TrialNotFound)
     def handle_notfound(err: db.TrialNotFound):
         return jsonify({"error": f"trial rule {err} not found"}), 404
+
+    @app.errorhandler(drill.DrillError)
+    def handle_drill_error(err: drill.DrillError):
+        return jsonify({"error": err.message}), err.status
+
+    @app.errorhandler(sqlite3.IntegrityError)
+    def handle_integrity_error(err: sqlite3.IntegrityError):
+        # Unique-constraint races on drill readings (two concurrent first
+        # readings for the same round/site) are a conflict, not a server fault.
+        if request.path.startswith("/api/drill"):
+            return jsonify({"error": "conflicting drill write (only the first reading counts)"}), 409
+        return jsonify({"error": "database integrity error"}), 500
 
     # -- pages ------------------------------------------------------------
     @app.get("/")
@@ -214,6 +226,58 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     def cancel_trial(rule_id: int):
         result = db.cancel_trial(get_db(), rule_id)
         return jsonify(result)
+
+    # -- three-site drill ------------------------------------------------
+    @app.post("/api/drill/start")
+    def drill_start():
+        """Snapshot the *currently active* rule and start a drill."""
+        rule = db.active_rule(get_db())
+        if rule is None:  # defensive; init_db always seeds an active rule
+            raise ApiError("no active rule to snapshot", 409)
+        result = drill.start_drill(
+            get_db(),
+            threshold_ms=float(rule["threshold_ms"]),
+            consecutive=int(rule["consecutive"]),
+        )
+        return jsonify(result), 201
+
+    @app.post("/api/drill/end")
+    def drill_end():
+        return jsonify(drill.end_drill(get_db()))
+
+    @app.get("/api/drill")
+    def drill_get():
+        result = drill.get_drill(get_db())
+        if result is None:
+            return jsonify({"drill": None})
+        return jsonify(result)
+
+    @app.post("/api/drill/rounds")
+    def drill_open_round():
+        return jsonify(drill.open_round(get_db())), 201
+
+    @app.post("/api/drill/rounds/<int:round_no>/readings")
+    def drill_add_reading(round_no: int):
+        payload = request.get_json(silent=True) or {}
+        site = payload.get("site")
+        if site not in drill.SITE_IDS:
+            raise ApiError(
+                f"site must be one of: {', '.join(drill.SITE_IDS)}", 400
+            )
+        duration_ms = _parse_positive_float(
+            payload.get("duration_ms"), "duration_ms", allow_zero=True
+        )
+        result = drill.add_reading(get_db(), round_no, site, duration_ms)
+        return jsonify(result), 201
+
+    @app.post("/api/drill/clock/advance")
+    def drill_advance_clock():
+        payload = request.get_json(silent=True) or {}
+        try:
+            seconds = int(payload.get("seconds"))
+        except (TypeError, ValueError):
+            raise ApiError("seconds must be an integer", 400)
+        return jsonify(drill.advance_clock(get_db(), seconds))
 
     @app.post("/api/demo/seed")
     def demo_seed():

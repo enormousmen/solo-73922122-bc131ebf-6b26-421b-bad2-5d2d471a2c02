@@ -229,16 +229,251 @@ async function refreshSamples() {
 
 async function refreshAll() {
   await refreshStatus();
-  await Promise.all([refreshEvents(), refreshRules(), refreshSamples()]);
+  await Promise.all([refreshEvents(), refreshRules(), refreshSamples(), refreshDrill()]);
 }
 
 function startPolling() {
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(async () => {
     await refreshStatus();
-    await Promise.all([refreshEvents(), refreshRules(), refreshSamples()]);
+    await Promise.all([refreshEvents(), refreshRules(), refreshSamples(), refreshDrill()]);
   }, POLL_MS);
 }
+
+/* ---------------- three-site drill ---------------- */
+
+const VERDICT_LABEL = { breach: "两地超限", ok: "两地正常", insufficient: "证据不足" };
+const ROUND_STATUS_LABEL = { open: "待判", decided: "待生效", applied: "已生效" };
+let drillState = null;
+
+async function refreshDrill() {
+  try {
+    const data = await api("/api/drill");
+    drillState = data.drill;
+    renderDrill(data);
+  } catch (err) {
+    /* drill panel stays on its last good state; do not disturb the page */
+  }
+}
+
+function renderDrill(data) {
+  const badge = $("drill-badge");
+  const empty = $("drill-empty");
+  const body = $("drill-body");
+  const d = data.drill;
+
+  if (!d || d.status !== "running") {
+    badge.hidden = true;
+    empty.hidden = false;
+    body.hidden = true;
+    const startBtn = $("dk-start");
+    if (startBtn) startBtn.hidden = false;
+    empty.textContent = d
+      ? "上一场演练已结束。点击下方按钮可开始新演练（将重新快照当前生效规则）。"
+      : "尚未开始演练。开场将快照当前生效规则的阈值与连续超限次数并整场沿用；演练读数与正式上报完全隔离，不会影响上方的正式告警。";
+    if (!d) return;
+  }
+  badge.hidden = false;
+  empty.hidden = true;
+  body.hidden = false;
+  const startBtn = $("dk-start");
+  if (startBtn) startBtn.hidden = true;
+
+  $("dk-threshold").textContent = `${fmtNum(d.threshold_ms, 1)} ms`;
+  $("dk-consecutive").textContent = d.consecutive;
+  $("dk-clock").textContent = `${d.clock_s} s`;
+  $("dk-streak").textContent = `${d.consec_breaches} / ${d.consecutive}`;
+  const alertPill = $("dk-alert");
+  alertPill.textContent = d.in_alert ? "演练告警中" : "正常";
+  alertPill.className = "pill " + (d.in_alert ? "bad" : "ok");
+
+  const pending = data.rounds.filter((r) => r.status !== "applied").length;
+  $("dk-pending-hint").textContent =
+    `待判/待生效 ${pending} / ${data.max_pending_rounds} 轮` +
+    (pending >= data.max_pending_rounds ? "（先推进时钟让轮次定案/生效）" : "");
+  $("dk-open-round").disabled = pending >= data.max_pending_rounds;
+
+  renderDrillRounds(data);
+  renderDrillEvents(data);
+}
+
+function renderDrillRounds(data) {
+  const wrap = $("dk-rounds");
+  if (!data.rounds.length) {
+    wrap.innerHTML = `<div class="empty muted">还没有轮次，点“开一轮”开始。</div>`;
+    return;
+  }
+  wrap.innerHTML = data.rounds
+    .map((r) => {
+      const statusCls =
+        r.status === "open" ? "kind-preview"
+        : r.status === "decided" ? "kind-alert"
+        : "kind-recovery";
+      const verdict = r.verdict
+        ? `<span class="dk-verdict ${r.verdict === "insufficient" ? "kind-preview" : r.verdict === "breach" ? "kind-alert" : "kind-recovery"}">${VERDICT_LABEL[r.verdict]}</span>`
+        : "";
+      const readings = r.readings
+        .map((rd) => {
+          const cls = rd.breached ? "kind-alert" : "kind-recovery";
+          return `<li><span>${rd.site_label}</span>` +
+            `<b class="${cls}">${fmtNum(rd.duration_ms, 1)} ms</b>` +
+            `<span class="muted">@${rd.at_clock_s}s · ${rd.breached ? "超限" : "正常"}</span></li>`;
+        })
+        .join("");
+      let controls = "";
+      if (r.status === "open") {
+        const left = Math.max(0, data.window_s - (data.drill.clock_s - r.opened_at_s));
+        controls = data.sites
+          .filter((s) => r.pending_sites.includes(s.id))
+          .map((s) => `
+            <div class="dk-report">
+              <span class="dk-site">${s.label}</span>
+              <input type="number" min="0" step="0.1" value="${rd_default(s.id)}"
+                     data-round="${r.round_no}" data-site="${s.id}" class="dk-duration" />
+              <button type="button" class="go dk-submit" data-round="${r.round_no}" data-site="${s.id}"
+                ${left <= 0 ? "disabled" : ""}>填报${left <= 0 ? "（已到期）" : ""}</button>
+            </div>`)
+          .join("");
+        if (!controls) controls = `<span class="muted">三地均已填报，等待定案或窗口结束。</span>`;
+      }
+      return `
+      <div class="dk-round ${r.status}">
+        <div class="dk-round-head">
+          <strong>第 ${r.round_no} 轮</strong>
+          <span class="${statusCls}">${ROUND_STATUS_LABEL[r.status]}</span>
+          ${verdict}
+          <span class="muted">开轮 @${r.opened_at_s}s · 窗口至 @${r.expires_at_s}s</span>
+        </div>
+        <ul class="dk-readings">${readings || `<li class="muted">暂无读数</li>`}</ul>
+        <div class="dk-controls">${controls}</div>
+      </div>`;
+    })
+    .join("");
+}
+
+function rd_default(site) {
+  // Suggested demo values: two quiet sites, one jittery site.
+  return { beijing: 120, shanghai: 150, guangzhou: 900 }[site] ?? 120;
+}
+
+function renderDrillEvents(data) {
+  const tbody = $("dk-events").querySelector("tbody");
+  if (!data.events.length) {
+    tbody.innerHTML = `<tr><td colspan="5" class="muted">演练尚未产生告警/恢复（单地抖动不触发，需两地连续超限达到连续次数）</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = data.events
+    .map((e) => {
+      const cls = e.kind === "alert" ? "kind-alert" : "kind-recovery";
+      const label = e.kind === "alert" ? "演练告警" : "演练恢复";
+      return `<tr><td>${e.round_no}</td><td class="${cls}">${label}</td>` +
+        `<td>@${e.at_clock_s}s</td><td>${fmtNum(e.threshold_ms, 1)}</td><td>${e.consecutive}</td></tr>`;
+    })
+    .join("");
+}
+
+$("dk-rounds").addEventListener("click", async (ev) => {
+  const btn = ev.target.closest(".dk-submit");
+  if (!btn || btn.disabled) return;
+  const roundNo = Number(btn.dataset.round);
+  const site = btn.dataset.site;
+  const input = document.querySelector(
+    `.dk-duration[data-round="${roundNo}"][data-site="${site}"]`
+  );
+  const duration_ms = Number(input.value);
+  if (!Number.isFinite(duration_ms) || duration_ms < 0) {
+    toast("耗时需为非负数字", true);
+    return;
+  }
+  try {
+    const res = await api(`/api/drill/rounds/${roundNo}/readings`, {
+      method: "POST",
+      body: JSON.stringify({ site, duration_ms }),
+    });
+    if (res.applied_events.length) {
+      const e = res.applied_events[0];
+      toast(`第 ${e.round_no} 轮生效：${e.kind === "alert" ? "演练告警" : "演练恢复"}`);
+    } else {
+      toast(`${site === "beijing" ? "北京" : site === "shanghai" ? "上海" : "广州"}读数已记录`);
+    }
+    await refreshDrill();
+  } catch (err) {
+    toast(err.message, true);
+    await refreshDrill().catch(() => {});
+  }
+});
+
+$("dk-open-round").addEventListener("click", async () => {
+  try {
+    await api("/api/drill/rounds", { method: "POST" });
+    toast("已开一轮");
+    await refreshDrill();
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+$("dk-advance").addEventListener("click", async () => {
+  const seconds = Number($("dk-step").value);
+  if (!Number.isInteger(seconds) || seconds <= 0) {
+    toast("推进秒数需为正整数", true);
+    return;
+  }
+  try {
+    const res = await api("/api/drill/clock/advance", {
+      method: "POST",
+      body: JSON.stringify({ seconds }),
+    });
+    const expired = res.expired_rounds.length
+      ? `；第 ${res.expired_rounds.join("、")} 轮到期定案`
+      : "";
+    const applied = res.applied_events.length
+      ? `；第 ${res.applied_events.map((e) => e.round_no).join("、")} 轮生效（${
+          res.applied_events.map((e) => (e.kind === "alert" ? "告警" : "恢复")).join("、")
+        }）`
+      : "";
+    toast(`演练时钟推进到 ${res.clock_s}s${expired}${applied}`);
+    await refreshDrill();
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+$("dk-end").addEventListener("click", async () => {
+  if (!confirm("结束当前演练？轮次与演练记录保留可查，正式告警不受影响。")) return;
+  try {
+    await api("/api/drill/end", { method: "POST" });
+    toast("演练已结束");
+    await refreshDrill();
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+/* Drill start button lives next to the empty-state message. */
+(function addDrillStartButton() {
+  const empty = $("drill-empty");
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "primary";
+  btn.id = "dk-start";
+  btn.textContent = "开始三地演练（快照当前规则）";
+  btn.style.marginTop = "10px";
+  empty.after(btn);
+  btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    try {
+      const res = await api("/api/drill/start", { method: "POST" });
+      const d = res.drill;
+      toast(`演练开始：沿用 ${d.threshold_ms}ms × ${d.consecutive}`);
+      await refreshDrill();
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+})();
 
 /* ---------------- actions ---------------- */
 

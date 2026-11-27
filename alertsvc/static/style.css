@@ -139,3 +139,25 @@ td.kind-preview { color: var(--warn); }
   box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
 }
 .toast.error { background: #2a0d0d; border-color: var(--danger); color: #ffd2d2; }
+
+/* three-site drill */
+.dk-rounds { display: flex; flex-direction: column; gap: 10px; margin: 12px 0; }
+.dk-round {
+  border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
+  background: rgba(255, 255, 255, .02);
+}
+.dk-round.decided { border-color: rgba(255, 93, 93, .45); }
+.dk-round.applied { border-color: rgba(53, 201, 138, .35); }
+.dk-round-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 8px; }
+.dk-verdict { border-radius: 999px; padding: 1px 9px; font-size: 12px; background: rgba(255,255,255,.05); }
+.dk-readings { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-wrap: wrap; gap: 14px; }
+.dk-readings li { display: flex; align-items: center; gap: 6px; font-size: 12.5px; }
+.dk-controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.dk-report { display: flex; align-items: center; gap: 6px; }
+.dk-site { min-width: 32px; font-size: 12.5px; color: var(--muted); }
+.dk-duration { width: 96px; }
+input.dk-duration {
+  background: #0c1117; border: 1px solid var(--line); border-radius: 8px;
+  padding: 7px 9px; color: var(--text); font: inherit;
+}
+input.dk-duration:focus { outline: 2px solid rgba(77, 163, 255, .45); border-color: var(--accent); }
